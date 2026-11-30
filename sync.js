@@ -266,10 +266,7 @@ function mergeData(local, remote) {
   out.accounts = mergeList(local.accounts || [], remote.accounts || []);
   out.transactions = mergeList(local.transactions || [], remote.transactions || []);
   out.plans = mergeList(local.plans || [], remote.plans || []);
-  const catMap = new Map();
-  for (const c of (local.categories || [])) catMap.set(c.id, c);
-  for (const c of (remote.categories || [])) if (!catMap.has(c.id)) catMap.set(c.id, c);
-  out.categories = Array.from(catMap.values());
+  out.categories = mergeList(local.categories || [], remote.categories || []);
   const lt = (local.settings && local.settings.tg) || {};
   const rt = (remote.settings && remote.settings.tg) || {};
   out.settings = Object.assign({}, remote.settings || {}, local.settings || {});

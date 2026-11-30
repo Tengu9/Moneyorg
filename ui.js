@@ -9,7 +9,7 @@ const App = {
 };
 
 const STORE_KEY = 'cash.data.v1';
-const APP_VERSION = '1.2';
+const APP_VERSION = '1.3';
 
 /* ---------- хранилище ---------- */
 function loadData() {
@@ -171,6 +171,10 @@ function catName(id) {
   return c.name;
 }
 
+function activeCategories() {
+  return (App.data.categories || []).filter(c => !c.deleted);
+}
+
 /* ключ «похожести» операции: контрагент, иначе начало описания */
 function merchantKey(t) {
   if (!t) return null;
@@ -193,6 +197,7 @@ function ruleCat(key, type) {
 
 /* опции для селекта категорий: корневые + подкатегории с отступом */
 function catOptionsHtml(list, sel) {
+  list = (list || []).filter(c => !c.deleted);
   const roots = list.filter(c => !c.parentId);
   const byParent = {};
   list.filter(c => c.parentId).forEach(c => {
@@ -208,6 +213,10 @@ function catOptionsHtml(list, sel) {
     delete byParent[r.id];
   }
   Object.keys(byParent).forEach(pid => byParent[pid].forEach(k => opt(k, '— ')));
+  if (sel && !list.some(c => c.id === sel)) {
+    const old = App.data.categories.find(c => c.id === sel);
+    if (old) html = `<option value="${old.id}" selected>${esc(old.name)} (удалена)</option>` + html;
+  }
   return html;
 }
 function accName(id) { const a = App.data.accounts.find(x => x.id === id); return a ? a.name : '—'; }
@@ -440,6 +449,13 @@ function viewForecast() {
 
 function viewSettings() {
   const s = App.data.settings;
+  const categoryRows = type => activeCategories().filter(c => c.type === type).map(c => {
+    const parent = c.parentId && App.data.categories.find(x => x.id === c.parentId);
+    return `<div class="cat-manage-row ${parent ? 'child' : ''}">
+      <div class="grow"><div class="title">${esc(c.name)}</div>${parent ? `<div class="sub">${esc(parent.name)} · подкатегория</div>` : ''}</div>
+      <button class="btn soft sm" data-edit-category="${esc(c.id)}" type="button">Изменить</button>
+    </div>`;
+  }).join('') || '<div class="sub">Пока нет категорий</div>';
   return `
     <div class="card">
       <h2>Данные</h2>
@@ -459,10 +475,20 @@ function viewSettings() {
       </div>
       <div class="hint">«Очистить базу» удаляет счета, операции и категории на этом устройстве.
         «Очистить бэкап» удаляет файл базы на Яндекс.Диске — на других устройствах данные останутся только локально.</div>
-    </div>
+      </div>
 
-    <div class="card">
-      <h2>Яндекс.Диск</h2>
+      <div class="card">
+        <h2>Категории</h2>
+        <div class="sub">Изменение названия сохраняет связь с уже созданными операциями.</div>
+        <h3 class="cat-group-title">Расходы</h3>
+        ${categoryRows('expense')}
+        <h3 class="cat-group-title">Доходы</h3>
+        ${categoryRows('income')}
+        <button class="btn block" data-act="category-add" type="button" style="margin-top:12px">Добавить категорию</button>
+      </div>
+
+      <div class="card">
+        <h2>Яндекс.Диск</h2>
       ${(s.yd || {}).token ? `
         <div class="row">
           <div class="ico inc">${ICON_SVG.inc}</div>
@@ -504,6 +530,7 @@ function bindView() {
   $$('[data-down]', view).forEach(b => b.onclick = e => { e.stopPropagation(); moveAccount(b.dataset.down, 1); });
   $$('[data-edit-tx]', view).forEach(r => r.onclick = () => editTransaction(r.dataset.editTx));
   $$('[data-edit-plan]', view).forEach(r => r.onclick = () => editPlan(r.dataset.editPlan));
+  $$('[data-edit-category]', view).forEach(b => b.onclick = e => { e.stopPropagation(); editCategory(b.dataset.editCategory); });
   $$('[data-h]', view).forEach(b => b.onclick = () => { App.horizon = +b.dataset.h; render(); });
 }
 
@@ -513,6 +540,7 @@ function act(name) {
   else if (name === 'add-inc') editTransaction(null, 'inc');
   else if (name === 'add-tr') editTransaction(null, 'tr');
   else if (name === 'add-plan') editPlan(null);
+  else if (name === 'category-add') addCategory();
   else if (name === 'month-prev') { App.month = shiftMonth(App.month, -1); render(); }
   else if (name === 'month-next') { App.month = shiftMonth(App.month, 1); render(); }
   else if (name === 'export') exportJSON();
@@ -530,6 +558,74 @@ function act(name) {
   }
   else if (name === 'yd-manual') manualYandexToken();
   else if (name === 'tg-send') telegramSend();
+}
+
+function categoryIsUsed(id) {
+  const txUsed = (App.data.transactions || []).some(t => !t.deleted &&
+    (t.categoryId === id || (t.splits || []).some(s => s.categoryId === id)));
+  const planUsed = (App.data.plans || []).some(p => !p.deleted && p.categoryId === id);
+  const ruleUsed = Object.values((App.data.settings || {}).rules || {}).includes(id);
+  return txUsed || planUsed || ruleUsed;
+}
+
+function editCategory(id) {
+  const c = App.data.categories.find(x => x.id === id && !x.deleted);
+  if (!c) return;
+  openSheet(`
+    <h3>Категория</h3>
+    <div class="field"><label>Название</label><input id="catEditName" maxlength="60" value="${esc(c.name)}"></div>
+    <div class="hint">Тип: ${c.type === 'income' ? 'доход' : 'расход'}${c.parentId ? ' · подкатегория' : ''}</div>
+    <div class="actions">
+      <button class="btn" id="catEditSave" type="button">Сохранить</button>
+      <button class="btn danger" id="catEditDelete" type="button">Удалить</button>
+    </div>
+  `, sheet => {
+    $('#catEditSave', sheet).onclick = () => {
+      const name = $('#catEditName', sheet).value.trim();
+      if (!name) { toast('Введите название'); return; }
+      const duplicate = activeCategories().some(x => x.id !== c.id && x.type === c.type &&
+        (x.parentId || null) === (c.parentId || null) && x.name.trim().toLowerCase() === name.toLowerCase());
+      if (duplicate) { toast('Такая категория уже есть'); return; }
+      c.name = name;
+      c.updatedAt = Date.now();
+      saveData(); closeSheet(); render(); toast('Категория обновлена');
+    };
+    $('#catEditDelete', sheet).onclick = () => {
+      if (categoryIsUsed(c.id)) {
+        toast('Категория используется. Сначала переназначьте операции, планы и правила.');
+        return;
+      }
+      if (activeCategories().some(x => x.parentId === c.id)) {
+        toast('Сначала удалите или перенесите подкатегории');
+        return;
+      }
+      if (!confirm('Удалить категорию «' + c.name + '»?')) return;
+      c.deleted = true;
+      c.updatedAt = Date.now();
+      saveData(); closeSheet(); render(); toast('Категория удалена');
+    };
+  });
+}
+
+function addCategory() {
+  openSheet(`
+    <h3>Новая категория</h3>
+    <div class="field"><label>Название</label><input id="catNewName" maxlength="60" placeholder="Например, Питомец"></div>
+    <div class="field"><label>Тип</label><select id="catNewType"><option value="expense">Расход</option><option value="income">Доход</option></select></div>
+    <div class="actions"><button class="btn" id="catCreate" type="button">Добавить</button><button class="btn soft" id="catCancel" type="button">Отмена</button></div>
+  `, sheet => {
+    $('#catCancel', sheet).onclick = closeSheet;
+    $('#catCreate', sheet).onclick = () => {
+      const name = $('#catNewName', sheet).value.trim();
+      const type = $('#catNewType', sheet).value;
+      if (!name) { toast('Введите название'); return; }
+      if (activeCategories().some(x => x.type === type && !x.parentId && x.name.trim().toLowerCase() === name.toLowerCase())) {
+        toast('Такая категория уже есть'); return;
+      }
+      App.data.categories.push({ id: uid(), name, type, parentId: null, updatedAt: Date.now() });
+      saveData(); closeSheet(); render(); toast('Категория добавлена');
+    };
+  });
 }
 function shiftMonth(m, n) {
   const [y, mm] = m.split('-').map(Number);
@@ -590,7 +686,7 @@ function editTransaction(id, kind) {
   const oldSplits = t ? txSplits(t) : null;
 
   const accOpts = sel => accs.map(a => `<option value="${a.id}" ${sel === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
-  const cats0 = App.data.categories.filter(c => c.type === (isInc ? 'income' : 'expense'));
+  const cats0 = activeCategories().filter(c => c.type === (isInc ? 'income' : 'expense'));
 
   openSheet(`
     <h3>${t ? 'Операция' : isTr ? 'Перевод' : isInc ? 'Доход' : 'Расход'}</h3>
@@ -657,7 +753,7 @@ function editTransaction(id, kind) {
       photo: t ? (t.photo || null) : null, photoBlob: null, photoPending: !!(t && t.photoPending),
       catTarget: null };
 
-    const catList = () => App.data.categories.filter(c => c.type === (state.kind === 'inc' ? 'income' : 'expense'));
+    const catList = () => activeCategories().filter(c => c.type === (state.kind === 'inc' ? 'income' : 'expense'));
 
     const recalcSplit = () => {
       const rows = $$('.srow', sheet);
@@ -934,7 +1030,7 @@ function editPlan(id) {
   const accs = App.data.accounts.filter(a => !a.closed);
   if (!accs.length) { toast('Сначала добавь счёт'); return; }
   const isInc = p ? p.amount > 0 : true;
-  const cats = App.data.categories.filter(c => c.type === (isInc ? 'income' : 'expense'));
+  const cats = activeCategories().filter(c => c.type === (isInc ? 'income' : 'expense'));
   const accOpts = accs.map(a => `<option value="${a.id}" ${p && p.accountId === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
   const catOpts = cats.map(c => `<option value="${c.id}" ${p && p.categoryId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
   const rep = p && p.repeat ? p.repeat : { freq: 'month', interval: 1 };
@@ -973,7 +1069,7 @@ function editPlan(id) {
     $$('#segKind button', sheet).forEach(b => b.onclick = () => {
       kind = b.dataset.k;
       $$('#segKind button', sheet).forEach(x => x.classList.toggle('on', x === b));
-      const list = App.data.categories.filter(c => c.type === (kind === 'inc' ? 'income' : 'expense'));
+      const list = activeCategories().filter(c => c.type === (kind === 'inc' ? 'income' : 'expense'));
       $('#fCat', sheet).innerHTML = list.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
     });
     $('#fSave', sheet).onclick = () => {
@@ -1160,7 +1256,7 @@ function stmtCatId(desc, amount) {
   let name = null;
   for (const [re, nm] of rules) { if (re.test(desc)) { name = nm; break; } }
   if (!name) name = amount > 0 ? 'Прочий доход' : 'Прочее';
-  let c = App.data.categories.find(x => x.name.toLowerCase() === name.toLowerCase() && x.type === type);
+  let c = App.data.categories.find(x => !x.deleted && x.name.toLowerCase() === name.toLowerCase() && x.type === type);
   if (!c) {
     c = { id: 'cat' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name, type, parentId: null, updatedAt: Date.now() };
     App.data.categories.push(c);
@@ -1234,7 +1330,7 @@ function zenCategory(name, type) {
   const parts = nm.split(' / ').map(s => s.trim()).filter(Boolean);
   let parentId = null, cur = null;
   for (const part of parts) {
-    let c = App.data.categories.find(x => x.name.toLowerCase() === part.toLowerCase() && x.type === type && (x.parentId || null) === parentId);
+    let c = App.data.categories.find(x => !x.deleted && x.name.toLowerCase() === part.toLowerCase() && x.type === type && (x.parentId || null) === parentId);
     if (!c) {
       c = { id: 'cat' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name: part, type, parentId, updatedAt: Date.now() };
       App.data.categories.push(c);
