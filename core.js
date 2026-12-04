@@ -69,13 +69,38 @@ const DEFAULT_CATEGORIES = [
 
 function emptyData() {
   return {
-    version: 1,
+    version: 2,
     accounts: [],
-    categories: DEFAULT_CATEGORIES.slice(),
+    categories: DEFAULT_CATEGORIES.map(c => Object.assign({}, c)),
     transactions: [],
     plans: [],
-    settings: { currency: '₽', horizon: 6, tg: {}, yd: {} }
+    projects: [],
+    budgets: [],
+    settings: { currency: '₽', horizon: 6, tg: {}, yd: {}, rules: {} }
   };
+}
+
+/* Приведение любых данных (локальных, бэкапа, Диска) к схеме v2.
+   Ничего не удаляет: недостающие поля добавляются, старые остаются. */
+function migrateData(d) {
+  const out = Object.assign(emptyData(), d || {});
+  out.settings = Object.assign({ currency: '₽', horizon: 6, tg: {}, yd: {}, rules: {} }, out.settings || {});
+  out.accounts = (out.accounts || []).map(a => Object.assign({ type: 'cash', noTotal: false, closed: false, sort: 0 }, a));
+  out.categories = (out.categories || []).map(c => Object.assign({ parentId: null }, c));
+  out.transactions = (out.transactions || []).map(t => Object.assign({ projectId: null }, t));
+  out.plans = (out.plans || []).map(p => Object.assign({ projectId: null }, p));
+  out.projects = out.projects || [];
+  out.budgets = out.budgets || [];
+  /* один бюджет на месяц: при слиянии двух устройств побеждает более свежий */
+  const byMonth = {};
+  for (const b of out.budgets) {
+    if (!b || !b.month) continue;
+    const cur = byMonth[b.month];
+    if (!cur || (b.updatedAt || 0) > (cur.updatedAt || 0)) byMonth[b.month] = b;
+  }
+  out.budgets = Object.keys(byMonth).map(k => byMonth[k]);
+  out.version = 2;
+  return out;
 }
 
 function uid() { return 'id' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
@@ -108,6 +133,150 @@ function txSplits(t) {
 function txCategoryId(t) {
   const s = txSplits(t);
   return s ? s[0].categoryId : (t ? t.categoryId : null);
+}
+
+/* ---------- категории: дерево до 3 уровней ---------- */
+const CAT_MAX_LEVEL = 3;
+
+function rawCat(data, id) { return (data.categories || []).find(c => c.id === id) || null; }
+function catById(data, id) { const c = rawCat(data, id); return c && !c.deleted ? c : null; }
+function catParentId(data, id) { const c = rawCat(data, id); return c ? (c.parentId || null) : null; }
+
+function catLevel(data, id) {
+  let n = 1, cur = rawCat(data, id), guard = 0;
+  while (cur && cur.parentId && guard++ < 20) {
+    cur = rawCat(data, cur.parentId);
+    if (!cur) break;
+    n++;
+  }
+  return n;
+}
+
+function catPath(data, id, sep) {
+  const parts = [];
+  let cur = rawCat(data, id), guard = 0;
+  while (cur && guard++ < 20) {
+    parts.unshift(cur.name);
+    cur = cur.parentId ? rawCat(data, cur.parentId) : null;
+  }
+  return parts.join(sep || ' › ');
+}
+
+/* все потомки, включая удалённые: по ним считаем историю */
+function catDescendantIds(data, id) {
+  const out = [id];
+  const cats = data.categories || [];
+  const walk = pid => {
+    for (const c of cats) {
+      if (c.parentId === pid) { out.push(c.id); walk(c.id); }
+    }
+  };
+  walk(id);
+  return out;
+}
+
+function catChildren(data, id) {
+  return (data.categories || []).filter(c => !c.deleted && c.parentId === id);
+}
+
+/* ---------- проекты ---------- */
+function projectById(data, id) { return (data.projects || []).find(p => p.id === id) || null; }
+function projectName(data, id) { const p = projectById(data, id); return p ? p.name : ''; }
+
+/* ---------- диапазоны и отчёты ---------- */
+function monthEnd(month) {
+  const [y, m] = month.split('-').map(Number);
+  const last = new Date(y, m, 0).getDate();
+  return month + '-' + String(last).padStart(2, '0');
+}
+function inRange(date, from, to) {
+  return (!from || date >= from) && (!to || date <= to);
+}
+
+/* Итоги по категориям за период: Map id -> {expense, income, count}.
+   Расходы/доходы — положительные суммы; сплиты учитываются построчно. */
+function categoryTotals(data, from, to) {
+  const res = new Map();
+  const add = (id, amount) => {
+    const key = id || '';
+    const o = res.get(key) || { expense: 0, income: 0, count: 0 };
+    if (amount < 0) o.expense += -amount; else o.income += amount;
+    o.count++;
+    res.set(key, o);
+  };
+  for (const t of data.transactions || []) {
+    if (t.deleted || t.transferAccountId || !inRange(t.date, from, to)) continue;
+    const sp = txSplits(t);
+    if (sp) for (const s of sp) add(s.categoryId, s.amount);
+    else add(t.categoryId, t.amount);
+  }
+  return res;
+}
+
+function subtreeTotal(totals, data, id, type) {
+  let sum = 0;
+  for (const cid of catDescendantIds(data, id)) {
+    const o = totals.get(cid);
+    if (o) sum += type === 'income' ? o.income : o.expense;
+  }
+  return sum;
+}
+
+/* Итоги по счетам: переводы между своими счетами не считаются доходом/расходом */
+function accountTotals(data, from, to) {
+  const map = new Map();
+  for (const a of data.accounts || []) map.set(a.id, { in: 0, out: 0, count: 0 });
+  for (const t of data.transactions || []) {
+    if (t.deleted || t.transferAccountId || !inRange(t.date, from, to)) continue;
+    const o = map.get(t.accountId);
+    if (!o) continue;
+    if (t.amount < 0) o.out += -t.amount; else o.in += t.amount;
+    o.count++;
+  }
+  return map;
+}
+
+/* Итоги по проектам: {map, none} */
+function projectTotals(data, from, to) {
+  const map = new Map();
+  for (const p of data.projects || []) map.set(p.id, { expense: 0, income: 0, count: 0 });
+  const none = { expense: 0, income: 0, count: 0 };
+  for (const t of data.transactions || []) {
+    if (t.deleted || t.transferAccountId || !inRange(t.date, from, to)) continue;
+    const o = (t.projectId && map.get(t.projectId)) || none;
+    if (t.amount < 0) o.expense += -t.amount; else o.income += t.amount;
+    o.count++;
+  }
+  return { map, none };
+}
+
+/* Бюджеты: запись на месяц + расход по строке */
+function getBudget(data, month) {
+  return (data.budgets || []).find(b => !b.deleted && b.month === month) || null;
+}
+function budgetSpent(data, month, line) {
+  const from = month + '-01', to = monthEnd(month);
+  if (line.kind === 'project') {
+    let sum = 0;
+    for (const t of data.transactions || []) {
+      if (t.deleted || t.transferAccountId || t.projectId !== line.refId) continue;
+      if (!inRange(t.date, from, to) || t.amount >= 0) continue;
+      sum += -t.amount;
+    }
+    return sum;
+  }
+  const ids = new Set(catDescendantIds(data, line.refId));
+  let sum = 0;
+  for (const t of data.transactions || []) {
+    if (t.deleted || t.transferAccountId || !inRange(t.date, from, to)) continue;
+    const sp = txSplits(t);
+    if (sp) {
+      for (const s of sp) if (s.amount < 0 && ids.has(s.categoryId)) sum += -s.amount;
+    } else if (t.amount < 0 && ids.has(t.categoryId)) {
+      sum += -t.amount;
+    }
+  }
+  return sum;
 }
 
 /**
@@ -176,5 +345,11 @@ function forecast(data, months, todayOverride) {
 
 /* экспорт для Node-тестов */
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { Money, D, DEFAULT_CATEGORIES, emptyData, uid, accountBalance, totalBalance, txSplits, txCategoryId, planOccurrences, forecast };
+  module.exports = {
+    Money, D, DEFAULT_CATEGORIES, emptyData, migrateData, uid, accountBalance, totalBalance,
+    txSplits, txCategoryId, planOccurrences, forecast,
+    CAT_MAX_LEVEL, rawCat, catById, catLevel, catPath, catDescendantIds, catChildren,
+    projectById, projectName, monthEnd, inRange, categoryTotals, subtreeTotal,
+    accountTotals, projectTotals, getBudget, budgetSpent
+  };
 }

@@ -267,6 +267,8 @@ function mergeData(local, remote) {
   out.transactions = mergeList(local.transactions || [], remote.transactions || []);
   out.plans = mergeList(local.plans || [], remote.plans || []);
   out.categories = mergeList(local.categories || [], remote.categories || []);
+  out.projects = mergeList(local.projects || [], remote.projects || []);
+  out.budgets = mergeList(local.budgets || [], remote.budgets || []);
   const lt = (local.settings && local.settings.tg) || {};
   const rt = (remote.settings && remote.settings.tg) || {};
   out.settings = Object.assign({}, remote.settings || {}, local.settings || {});
@@ -300,8 +302,7 @@ async function yandexSync() {
       try { remote = JSON.parse(remoteText); } catch (e) { throw new Error('файл на диске повреждён'); }
       merged = mergeData(App.data, remote);
     }
-    App.data = Object.assign(emptyData(), merged);
-    App.data.settings = Object.assign({ currency: '₽', horizon: 6, tg: {}, yd: {} }, App.data.settings || {});
+    App.data = migrateData(merged);
     saveData();
     step = 'запись';
     setSyncStatus('Синхронизация: запись…');

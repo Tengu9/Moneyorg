@@ -1,7 +1,7 @@
 ﻿/* sw.js — офлайн-кэш. ВАЖНО: при каждом релизе менять CACHE (v2 → v3 …),
    иначе браузер продолжит отдавать старые файлы. */
-const CACHE = 'cash-v16';
-const ASSETS = ['./', './index.html', './app.css', './core.js', './sync.js', './ui.js', './manifest.webmanifest', './icon.svg'];
+const CACHE = 'cash-v17';
+const ASSETS = ['./', './index.html', './app.css', './core.js', './sync.js', './ui.js', './views.js', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));

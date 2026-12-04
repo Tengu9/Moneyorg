@@ -3,13 +3,16 @@
 const App = {
   data: null,
   tab: 'accounts',
+  screen: null,
   month: null,
+  budgetMonth: null,
+  report: { preset: '30', mode: 'cat', type: 'expense' },
   horizon: 6,
   syncStatus: ''
 };
 
 const STORE_KEY = 'cash.data.v1';
-const APP_VERSION = '1.3';
+const APP_VERSION = '2.0';
 
 /* ---------- хранилище ---------- */
 function loadData() {
@@ -17,8 +20,7 @@ function loadData() {
     const raw = localStorage.getItem(STORE_KEY);
     if (raw) {
       const d = JSON.parse(raw);
-      App.data = Object.assign(emptyData(), d);
-      App.data.settings = Object.assign({ currency: '₽', horizon: 6, tg: {}, yd: {} }, d.settings || {});
+      App.data = migrateData(d);
       return;
     }
   } catch (e) { console.warn('load failed', e); }
@@ -157,18 +159,17 @@ const ICON_SVG = {
   inc: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></svg>',
   exp: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 5v14"/><path d="M6 13l6 6 6-6"/></svg>',
   transfer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 8h13l-3-3"/><path d="M20 16H7l3 3"/></svg>',
-  plan: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="16" rx="2.5"/><path d="M8 3v4M16 3v4M3 11h18"/></svg>'
+  plan: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="16" rx="2.5"/><path d="M8 3v4M16 3v4M3 11h18"/></svg>',
+  debt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M16 5.5a3 3 0 0 1 0 5.6"/><path d="M17.5 14.2c2.1.8 3.5 2.7 3.5 5.8"/></svg>'
 };
 
-function accTypeName(t) { return t === 'card' ? 'Карта' : t === 'deposit' ? 'Вклад' : 'Наличные'; }
+function accTypeName(t) {
+  return t === 'card' ? 'Карта' : t === 'deposit' ? 'Вклад' : t === 'debt' ? 'Долг' : 'Наличные';
+}
 function catName(id) {
   const c = App.data.categories.find(x => x.id === id);
   if (!c) return 'Без категории';
-  if (c.parentId) {
-    const p = App.data.categories.find(x => x.id === c.parentId);
-    if (p) return p.name + ' › ' + c.name;
-  }
-  return c.name;
+  return catPath(App.data, id, ' › ');
 }
 
 function activeCategories() {
@@ -195,24 +196,28 @@ function ruleCat(key, type) {
   return c && c.type === type ? id : null;
 }
 
-/* опции для селекта категорий: корневые + подкатегории с отступом */
+/* опции для селекта категорий: дерево до 3 уровней с отступом */
 function catOptionsHtml(list, sel) {
   list = (list || []).filter(c => !c.deleted);
-  const roots = list.filter(c => !c.parentId);
   const byParent = {};
-  list.filter(c => c.parentId).forEach(c => {
-    (byParent[c.parentId] = byParent[c.parentId] || []).push(c);
+  list.forEach(c => {
+    const pid = c.parentId || '';
+    (byParent[pid] = byParent[pid] || []).push(c);
   });
   let html = '';
-  const opt = (c, prefix) => {
-    html += `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${prefix}${esc(c.name)}</option>`;
+  const seen = {};
+  const walk = (pid, level) => {
+    for (const c of (byParent[pid] || [])) {
+      seen[c.id] = true;
+      html += `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${'— '.repeat(level)}${esc(c.name)}</option>`;
+      walk(c.id, level + 1);
+    }
   };
-  for (const r of roots) {
-    opt(r, '');
-    for (const k of (byParent[r.id] || [])) opt(k, '— ');
-    delete byParent[r.id];
+  walk('', 0);
+  for (const c of list) {
+    if (seen[c.id]) continue;
+    html += `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`;
   }
-  Object.keys(byParent).forEach(pid => byParent[pid].forEach(k => opt(k, '— ')));
   if (sel && !list.some(c => c.id === sel)) {
     const old = App.data.categories.find(c => c.id === sel);
     if (old) html = `<option value="${old.id}" selected>${esc(old.name)} (удалена)</option>` + html;
@@ -256,12 +261,12 @@ function render() {
   else if (App.tab === 'transactions') view.innerHTML = viewTransactions();
   else if (App.tab === 'plans') view.innerHTML = viewPlans();
   else if (App.tab === 'forecast') view.innerHTML = viewForecast();
-  else view.innerHTML = viewSettings();
+  else view.innerHTML = App.screen ? viewScreen(App.screen) : viewMore();
   bindView();
 }
 
 function viewAccounts() {
-  const accs = App.data.accounts.filter(a => !a.closed).sort((a, b) => (a.sort || 0) - (b.sort || 0));
+  const accs = App.data.accounts.filter(a => !a.closed && a.type !== 'debt').sort((a, b) => (a.sort || 0) - (b.sort || 0));
   let rows = accs.map((a, i) => {
     const bal = accountBalance(App.data, a.id);
     return `<div class="row" data-edit-acc="${a.id}">
@@ -278,8 +283,22 @@ function viewAccounts() {
     </div>`;
   }).join('');
   if (!accs.length) rows = '<div class="empty">Пока нет счетов.<br>Добавь первый — наличные, карту или вклад.</div>';
+  let debtBlock = '';
+  if (typeof debtSummary === 'function') {
+    const ds = debtSummary();
+    if (ds.owe || ds.owed) {
+      debtBlock = `<div class="card"><h2>Долги</h2>
+        <div class="row nav-row" data-act="screen:debts">
+          <div class="ico exp">${ICON_SVG.debt}</div>
+          <div class="grow"><div class="title">Кому должен и кто должен мне</div>
+            <div class="sub">Я должен ${Money.fmt(ds.owe)} · мне должны ${Money.fmt(ds.owed)}</div></div>
+          <div class="chev">›</div>
+        </div></div>`;
+    }
+  }
   return `
     <div class="card"><h2>Мои счета</h2>${rows || '<div class="empty">Пусто</div>'}</div>
+    ${debtBlock}
     <div class="fab-row">
       <button class="btn block" data-act="add-acc">+ Добавить счёт</button>
     </div>
@@ -289,7 +308,7 @@ function viewAccounts() {
 
 /* сдвиг счёта вверх/вниз с перенумерацией */
 function moveAccount(id, dir) {
-  const list = App.data.accounts.filter(a => !a.closed).sort((a, b) => (a.sort || 0) - (b.sort || 0));
+  const list = App.data.accounts.filter(a => !a.closed && a.type !== 'debt').sort((a, b) => (a.sort || 0) - (b.sort || 0));
   const i = list.findIndex(a => a.id === id);
   const j = i + dir;
   if (i < 0 || j < 0 || j >= list.length) return;
@@ -323,8 +342,10 @@ function viewTransactions() {
       const cls = isTr ? '' : isInc ? 'inc' : 'exp';
       const primary = sp ? catName(sp[0].categoryId) : catName(t.categoryId);
       const titleCat = sp ? primary + ' +' + (sp.length - 1) : primary;
+      const pName = !isTr && t.projectId ? projectName(App.data, t.projectId) : '';
       const sub = (isTr ? '→ ' + accName(t.transferAccountId)
         : (sp ? sp.map(x => catName(x.categoryId)).join(' + ') : primary) + (t.payee ? ' · ' + t.payee : ''))
+        + (pName ? ' · ' + pName : '')
         + (t.photo ? ' · фото' : '');
       return `<div class="row" data-edit-tx="${t.id}">
         <div class="ico ${cls}">${icon}</div>
@@ -457,6 +478,7 @@ function viewSettings() {
     </div>`;
   }).join('') || '<div class="sub">Пока нет категорий</div>';
   return `
+    ${screenHead('Настройки', 'Данные, синхронизация, бэкапы')}
     <div class="card">
       <h2>Данные</h2>
       <div class="row"><div class="grow"><div class="title">Резервная копия</div><div class="sub">Файл JSON со всеми счетами, операциями и планами</div></div></div>
@@ -475,16 +497,6 @@ function viewSettings() {
       </div>
       <div class="hint">«Очистить базу» удаляет счета, операции и категории на этом устройстве.
         «Очистить бэкап» удаляет файл базы на Яндекс.Диске — на других устройствах данные останутся только локально.</div>
-      </div>
-
-      <div class="card">
-        <h2>Категории</h2>
-        <div class="sub">Изменение названия сохраняет связь с уже созданными операциями.</div>
-        <h3 class="cat-group-title">Расходы</h3>
-        ${categoryRows('expense')}
-        <h3 class="cat-group-title">Доходы</h3>
-        ${categoryRows('income')}
-        <button class="btn block" data-act="category-add" type="button" style="margin-top:12px">Добавить категорию</button>
       </div>
 
       <div class="card">
@@ -532,6 +544,7 @@ function bindView() {
   $$('[data-edit-plan]', view).forEach(r => r.onclick = () => editPlan(r.dataset.editPlan));
   $$('[data-edit-category]', view).forEach(b => b.onclick = e => { e.stopPropagation(); editCategory(b.dataset.editCategory); });
   $$('[data-h]', view).forEach(b => b.onclick = () => { App.horizon = +b.dataset.h; render(); });
+  if (typeof bindViewExtra === 'function') bindViewExtra();
 }
 
 function act(name) {
@@ -558,6 +571,7 @@ function act(name) {
   }
   else if (name === 'yd-manual') manualYandexToken();
   else if (name === 'tg-send') telegramSend();
+  else if (typeof actExtra === 'function') actExtra(name);
 }
 
 function categoryIsUsed(id) {
@@ -645,6 +659,7 @@ function editAccount(id) {
           <option value="cash" ${a && a.type === 'cash' ? 'selected' : ''}>Наличные</option>
           <option value="card" ${a && a.type === 'card' ? 'selected' : ''}>Карта</option>
           <option value="deposit" ${a && a.type === 'deposit' ? 'selected' : ''}>Вклад</option>
+          <option value="debt" ${a && a.type === 'debt' ? 'selected' : ''}>Долг (человек)</option>
         </select>
       </div>
       <div class="field"><label>Начальный остаток</label><input id="fOpen" inputmode="decimal" value="${a ? (a.opening / 100).toFixed(2) : '0.00'}"></div>
@@ -656,6 +671,9 @@ function editAccount(id) {
       ${a ? '<button class="btn danger" id="fDel">Удалить</button>' : ''}
     </div>
   `, sheet => {
+    $('#fType', sheet).onchange = () => {
+      if ($('#fType', sheet).value === 'debt') $('#fNoTotal', sheet).checked = true;
+    };
     $('#fSave', sheet).onclick = () => {
       const name = $('#fName', sheet).value.trim() || 'Счёт';
       const type = $('#fType', sheet).value;
@@ -666,12 +684,28 @@ function editAccount(id) {
       saveData(); closeSheet(); render();
     };
     if (a) $('#fDel', sheet).onclick = () => {
+      if (a.type === 'debt') {
+        if (!confirm('Убрать «' + a.name + '» из долгов? История операций останется в базе.')) return;
+        a.deleted = true; a.closed = true; a.updatedAt = Date.now();
+        saveData(); closeSheet(); render();
+        return;
+      }
       if (!confirm('Удалить счёт «' + a.name + '»? Операции по нему останутся в базе.')) return;
       App.data.transactions.forEach(t => { if (t.accountId === a.id) t.deleted = true; });
       App.data.plans.forEach(p => { if (p.accountId === a.id) p.deleted = true; });
       a.deleted = true; a.closed = true;
       saveData(); closeSheet(); render();
     };
+  });
+}
+
+/* удаляет операцию и, если это перевод, его вторую половину */
+function removeTransactionWithPair(t) {
+  App.data.transactions = App.data.transactions.filter(x => {
+    if (x.id === t.id) return false;
+    if (t.transferAccountId && x.accountId === t.transferAccountId && x.transferAccountId === t.accountId &&
+      x.date === t.date && x.amount === -t.amount) return false;
+    return true;
   });
 }
 
@@ -720,6 +754,10 @@ function editTransaction(id, kind) {
       <button class="btn soft sm block" id="fSplitAdd" type="button" style="margin-top:8px">+ строка</button>
       <button class="btn ghost sm block" id="fSplitOff" type="button" style="margin-top:6px">Убрать разбивку</button>
       <div class="hint" id="splitInfo"></div>
+    </div>
+    <div class="field" id="projWrap" style="${isTr ? 'display:none' : ''}">
+      <label>Проект</label>
+      <select id="fProject">${projectOptions(t ? (t.projectId || null) : null)}</select>
     </div>
     <div class="field" id="catNew" style="display:none">
       <label>Новая категория</label>
@@ -789,11 +827,11 @@ function editTransaction(id, kind) {
     };
 
     const fillParents = () => {
-      const list = catList().filter(c => !c.parentId);
+      const list = catList().filter(c => catLevel(App.data, c.id) < CAT_MAX_LEVEL);
       const sel = $('#cnParent', sheet);
       const cur = sel.value;
       sel.innerHTML = '<option value="">— корневая —</option>' +
-        list.map(c => `<option value="${c.id}" ${c.id === cur ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+        list.map(c => `<option value="${c.id}" ${c.id === cur ? 'selected' : ''}>${esc(catPath(App.data, c.id, ' / '))}</option>`).join('');
     };
 
     const openCatNew = target => {
@@ -925,6 +963,7 @@ function editTransaction(id, kind) {
       state.kind = k;
       $$('#segKind button', sheet).forEach(b => b.classList.toggle('on', b.dataset.k === k));
       $('#acc2Wrap', sheet).style.display = k === 'tr' ? '' : 'none';
+      $('#projWrap', sheet).style.display = k === 'tr' ? 'none' : '';
       $('#fSplitOn', sheet).style.display = k === 'tr' ? 'none' : '';
       if (k === 'tr') {
         setSplit(false);
@@ -951,7 +990,7 @@ function editTransaction(id, kind) {
         const acc2 = $('#fAcc2', sheet).value;
         if (acc2 === accId) { toast('Выбери разные счета'); return; }
         const tid = uid();
-        if (t) App.data.transactions = App.data.transactions.filter(x => x.id !== t.id);
+        if (t) removeTransactionWithPair(t);
         App.data.transactions.push({ id: tid, accountId: accId, date, amount: -amt, transferAccountId: acc2, note, updatedAt: Date.now() });
         App.data.transactions.push({ id: uid(), accountId: acc2, date, amount: amt, transferAccountId: accId, note, updatedAt: Date.now() });
       } else {
@@ -977,6 +1016,7 @@ function editTransaction(id, kind) {
         const applyAllChk = $('#fApplyAll', sheet);
         const applyAll = !!(t && !splits && mkey && applyAllChk && applyAllChk.checked && finalCat !== t.categoryId && finalCat);
         const patch = { accountId: accId, date, amount, categoryId: catId, payee, note, transferAccountId: null,
+          projectId: $('#fProject', sheet) ? ($('#fProject', sheet).value || null) : null,
           photo: state.photo || null, photoPending: state.photo ? !!state.photoPending : false,
           updatedAt: Date.now(), splits: null };
         if (splits) { patch.splits = splits; patch.categoryId = splits[0].categoryId; }
@@ -1018,7 +1058,7 @@ function editTransaction(id, kind) {
       }
     };
     if (t) $('#fDel', sheet).onclick = () => {
-      App.data.transactions = App.data.transactions.filter(x => x.id !== t.id && !(x.transferAccountId === t.accountId && x.date === t.date && x.amount === -t.amount && t.transferAccountId));
+      removeTransactionWithPair(t);
       saveData(); closeSheet(); render();
     };
   });
@@ -1032,7 +1072,7 @@ function editPlan(id) {
   const isInc = p ? p.amount > 0 : true;
   const cats = activeCategories().filter(c => c.type === (isInc ? 'income' : 'expense'));
   const accOpts = accs.map(a => `<option value="${a.id}" ${p && p.accountId === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
-  const catOpts = cats.map(c => `<option value="${c.id}" ${p && p.categoryId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+  const catOpts = catOptionsHtml(cats, p ? p.categoryId : (cats[0] && cats[0].id));
   const rep = p && p.repeat ? p.repeat : { freq: 'month', interval: 1 };
 
   openSheet(`
@@ -1044,6 +1084,7 @@ function editPlan(id) {
     <div class="field" style="margin-top:12px"><label>Сумма (плюс — доход, минус — расход)</label><input id="fAmount" inputmode="decimal" placeholder="0.00" value="${p ? (p.amount / 100).toFixed(2) : ''}"></div>
     <div class="field"><label>Счёт</label><select id="fAcc">${accOpts}</select></div>
     <div class="field"><label>Категория</label><select id="fCat">${catOpts}</select></div>
+    <div class="field"><label>Проект</label><select id="fProject">${projectOptions(p ? (p.projectId || null) : null)}</select></div>
     <div class="field"><label>Название</label><input id="fPayee" value="${esc(p ? (p.payee || '') : '')}" placeholder="Зарплата, ипотека…"></div>
     <div class="two">
       <div class="field"><label>Повтор</label>
@@ -1070,7 +1111,7 @@ function editPlan(id) {
       kind = b.dataset.k;
       $$('#segKind button', sheet).forEach(x => x.classList.toggle('on', x === b));
       const list = activeCategories().filter(c => c.type === (kind === 'inc' ? 'income' : 'expense'));
-      $('#fCat', sheet).innerHTML = list.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
+      $('#fCat', sheet).innerHTML = catOptionsHtml(list, list[0] && list[0].id);
     });
     $('#fSave', sheet).onclick = () => {
       const val = Money.toMinor($('#fAmount', sheet).value);
@@ -1083,6 +1124,7 @@ function editPlan(id) {
       const obj = {
         accountId: $('#fAcc', sheet).value,
         categoryId: $('#fCat', sheet).value,
+        projectId: $('#fProject', sheet) ? ($('#fProject', sheet).value || null) : null,
         payee: $('#fPayee', sheet).value.trim(),
         amount, startDate, endDate,
         repeat: freq === 'once' ? null : { freq, interval },
@@ -1449,8 +1491,7 @@ function importJSONFile(file) {
       const d = JSON.parse(reader.result);
       if (!d || !Array.isArray(d.accounts)) throw new Error('не похоже на бэкап Cash');
       if (!confirm('Заменить текущие данные данными из файла?')) return;
-      App.data = Object.assign(emptyData(), d);
-      App.data.settings = Object.assign({ currency: '₽', horizon: 6, tg: {}, yd: {} }, d.settings || {});
+      App.data = migrateData(d);
       saveData(); render();
       toast('Данные восстановлены');
     } catch (e) { toast('Ошибка: ' + e.message); }
@@ -1468,7 +1509,12 @@ function init() {
   const h = location.hash.replace('#', '');
   if (['accounts', 'transactions', 'plans', 'forecast', 'settings'].indexOf(h) >= 0) App.tab = h;
   render();
-  $$('#tabs button').forEach(b => b.onclick = () => { App.tab = b.dataset.tab; location.hash = b.dataset.tab; render(); });
+  $$('#tabs button').forEach(b => b.onclick = () => {
+    App.tab = b.dataset.tab;
+    App.screen = null;
+    location.hash = b.dataset.tab;
+    render();
+  });
   document.addEventListener('change', e => {
     if (e.target.id === 'importFile' && e.target.files[0]) importJSONFile(e.target.files[0]);
     if (e.target.id === 'stmtFile' && e.target.files[0]) importStatementFile(e.target.files[0]);

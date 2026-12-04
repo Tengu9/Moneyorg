@@ -164,3 +164,26 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); backgro
   font-size: 13px; z-index: 80; opacity: 0; transition: opacity .2s; pointer-events: none;
 }
 .toast.show { opacity: 1; }
+
+/* ---------- экраны «Ещё»: отчёты, бюджеты, проекты, долги, категории ---------- */
+.screen-head { display: flex; align-items: center; gap: 10px; margin: 2px 2px 12px; }
+.screen-head h2 { margin: 0; font-size: 19px; letter-spacing: 0; text-transform: none; color: var(--ink); }
+.screen-head .sub { margin-top: 2px; }
+.screen-back { padding: 8px 10px; flex: 0 0 auto; }
+.screen-back svg { width: 18px; height: 18px; }
+
+.nav-row { padding: 12px 0; border-top: 1px solid var(--line); cursor: pointer; }
+.nav-row:first-of-type { border-top: 0; }
+.nav-row .chev { font-size: 22px; color: var(--muted); line-height: 1; }
+
+.tree-row { display: flex; align-items: center; gap: 8px; padding: 9px 0; border-top: 1px solid var(--line); cursor: pointer; }
+.tree-row .btn { flex: 0 0 auto; min-width: 38px; padding: 6px 10px; }
+
+.rp-row, .rp-line { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); }
+.rp-row { cursor: pointer; }
+.rp-bar { height: 6px; background: #eef1f6; border-radius: 4px; overflow: hidden; margin-top: 6px; }
+.rp-bar > i { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
+.rp-bar > i.neg { background: var(--neg); }
+.rp-node > summary { list-style: none; cursor: pointer; }
+.rp-node > summary::-webkit-details-marker { display: none; }
+.rp-children { padding-left: 4px; }
